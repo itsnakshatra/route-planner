@@ -63,3 +63,14 @@ def route(start_lat: float, start_lon: float, end_lat: float, end_lon: float):
     if result['dijkstra'] is None:
         raise HTTPException(status_code=404, detail='No driving route between these points')
     return result
+@app.get('/roads')
+def roads():
+    # every road segment once, as [[lat, lon], [lat, lon]] pairs, for drawing the map
+    segments = []
+    for u, neighbors in adj.items():
+        for v in neighbors:
+            if v in adj and u in adj[v] and u > v:
+                continue   # two-way road, already included from the other end
+            a, b = coords[u], coords[v]
+            segments.append([[round(a[0], 5), round(a[1], 5)], [round(b[0], 5), round(b[1], 5)]])
+    return segments

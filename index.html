@@ -1,0 +1,226 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Route Planner</title>
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+<style>
+:root { --paper: #f5f1e8; --ink: #23201b; --muted: #6f685c; --line: #d9d2c3; }
+* { box-sizing: border-box; margin: 0; padding: 0; }
+body { background: var(--paper); color: var(--ink); font-family: Georgia, 'Times New Roman', serif; line-height: 1.5; }
+.wrap { max-width: 1100px; margin: 0 auto; padding: 32px 20px 60px; }
+h1 { font-size: 2rem; letter-spacing: -0.5px; }
+.sub { color: var(--muted); margin-top: 4px; max-width: 620px; }
+#hint { margin: 24px 0 10px; font-family: ui-monospace, Consolas, monospace; font-size: 0.85rem; color: var(--muted); }
+#main-map { height: 380px; border: 1px solid var(--line); border-radius: 4px; }
+.actions { display: flex; gap: 8px; margin-top: 10px; }
+button { font: inherit; font-size: 0.85rem; padding: 7px 16px; border: 1px solid var(--ink); background: transparent; color: var(--ink); border-radius: 3px; cursor: pointer; }
+button:hover:not(:disabled) { background: var(--ink); color: var(--paper); }
+button:disabled { opacity: 0.35; cursor: default; }
+#results { display: grid; grid-template-columns: repeat(3, 1fr); gap: 16px; margin-top: 28px; }
+.card { border-top: 3px solid; padding-top: 10px; }
+.card h2 { font-size: 1.1rem; }
+.note { color: var(--muted); font-size: 0.85rem; margin-bottom: 8px; }
+.mini { height: 260px; border: 1px solid var(--line); border-radius: 3px; background: #e8e4d9; }
+.stats { margin-top: 10px; font-family: ui-monospace, Consolas, monospace; font-size: 0.82rem; }
+.stats div { display: flex; justify-content: space-between; border-bottom: 1px dotted var(--line); padding: 3px 0; }
+.saving { margin-top: 8px; font-size: 0.82rem; color: var(--muted); }
+.leaflet-container { background: #ece6d8; }
+footer { margin-top: 48px; font-size: 0.8rem; color: var(--muted); border-top: 1px solid var(--line); padding-top: 12px; }
+@media (max-width: 800px) { #results { grid-template-columns: 1fr; } }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>Route Planner</h1>
+  <p class="sub">Dijkstra, A* and bidirectional search, written from scratch and run on real OpenStreetMap roads around KIIT, Bhubaneswar.</p>
+
+  <p id="hint">Click the map to place a start point.</p>
+  <div id="main-map"></div>
+  <div class="actions">
+    <button id="reset">Reset</button>
+    <button id="replay" disabled>Replay animation</button>
+  </div>
+
+  <div id="results"></div>
+
+  <footer>Map data &copy; OpenStreetMap contributors. Pick points within a few kilometres of the campus.</footer>
+</div>
+
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script>
+const API = 'http://127.0.0.1:8000';
+const CENTER = [20.3555, 85.8165];
+
+const ALGOS = [
+  { key: 'dijkstra',      name: 'Dijkstra',      note: 'spreads in every direction',  color: '#b5532f' },
+  { key: 'astar',         name: 'A*',            note: 'steered toward the goal',     color: '#1f6f6b' },
+  { key: 'bidirectional', name: 'Bidirectional', note: 'searches from both ends',     color: '#8a6d1d' },
+];
+
+const mainMap = L.map('main-map', { preferCanvas: true, minZoom: 11, maxZoom: 19 }).setView(CENTER, 14);
+mainMap.attributionControl.addAttribution('&copy; OpenStreetMap contributors');
+
+let roadLines = null;
+
+function drawRoads(map) {
+  if (!roadLines) return;
+  L.polyline(roadLines, { color: '#c9c0ac', weight: 1, interactive: false }).addTo(map);
+}
+
+fetch(API + '/roads')
+  .then(r => r.json())
+  .then(segments => { roadLines = segments; drawRoads(mainMap); })
+  .catch(() => { hint.textContent = 'Could not reach the API. Is uvicorn running on port 8000?'; });
+
+const hint = document.getElementById('hint');
+const results = document.getElementById('results');
+const replayBtn = document.getElementById('replay');
+
+let start = null, goal = null;
+let startDot = null, goalDot = null;
+let minis = [];
+let lastData = null;
+let runId = 0;
+
+function dot(latlng, color, map) {
+  return L.circleMarker(latlng, {
+    radius: 7, color: '#fff', weight: 2, fillColor: color, fillOpacity: 1
+  }).addTo(map);
+}
+
+mainMap.on('click', e => {
+  if (start && goal) reset();
+  if (!start) {
+    start = e.latlng;
+    startDot = dot(start, '#2e7d32', mainMap);
+    hint.textContent = 'Now click where you want to end.';
+  } else {
+    goal = e.latlng;
+    goalDot = dot(goal, '#c62828', mainMap);
+    solve();
+  }
+});
+
+function reset() {
+  runId++;
+  [startDot, goalDot].forEach(d => d && d.remove());
+  start = goal = startDot = goalDot = null;
+  lastData = null;
+  minis.forEach(m => m.remove());
+  minis = [];
+  results.innerHTML = '';
+  replayBtn.disabled = true;
+  hint.textContent = 'Click the map to place a start point.';
+}
+
+async function solve() {
+  hint.textContent = 'Searching...';
+  const q = new URLSearchParams({
+    start_lat: start.lat, start_lon: start.lng,
+    end_lat: goal.lat, end_lon: goal.lng
+  });
+  try {
+    const res = await fetch(API + '/route?' + q);
+    const body = await res.json();
+    if (!res.ok) {
+      hint.textContent = body.detail || 'Something went wrong.';
+      return;
+    }
+    lastData = body;
+    replayBtn.disabled = false;
+    hint.textContent = 'Done. Click the map again to try another route.';
+    show(body);
+  } catch (err) {
+    hint.textContent = 'Could not reach the API. Is uvicorn running on port 8000?';
+  }
+}
+
+function show(data) {
+  const myRun = ++runId;
+  minis.forEach(m => m.remove());
+  minis = [];
+  results.innerHTML = '';
+
+  // one shared view so the three panels are directly comparable
+  const all = [];
+  ALGOS.forEach(a => { all.push(...data[a.key].explored, ...data[a.key].path); });
+  const bounds = L.latLngBounds(all);
+
+  const base = data.dijkstra.nodes_explored;
+  const jobs = [];
+
+  ALGOS.forEach(a => {
+    const r = data[a.key];
+    const card = document.createElement('div');
+    card.className = 'card';
+    card.style.borderColor = a.color;
+
+    let saving = '';
+    if (a.key !== 'dijkstra') {
+      const pct = Math.round((1 - r.nodes_explored / base) * 100);
+      saving = '<div class="saving">' + pct + '% fewer nodes than Dijkstra</div>';
+    }
+
+    card.innerHTML =
+      '<h2>' + a.name + '</h2>' +
+      '<div class="note">' + a.note + '</div>' +
+      '<div class="mini"></div>' +
+      '<div class="stats">' +
+        '<div><span>nodes explored</span><span class="count">0</span></div>' +
+        '<div><span>distance</span><span>' + r.distance_km + ' km</span></div>' +
+        '<div><span>time</span><span>' + r.time_ms + ' ms</span></div>' +
+      '</div>' + saving;
+    results.appendChild(card);
+
+    const map = L.map(card.querySelector('.mini'), {
+      zoomControl: false, dragging: false, scrollWheelZoom: false,
+      doubleClickZoom: false, boxZoom: false, keyboard: false,
+      touchZoom: false, attributionControl: false, preferCanvas: true,
+      minZoom: 11, maxZoom: 19
+    });
+    drawRoads(map);
+    map.fitBounds(bounds, { padding: [10, 10] });
+    minis.push(map);
+
+    jobs.push({ a: a, r: r, map: map, counter: card.querySelector('.count'), i: 0 });
+  });
+
+  // every panel draws the same number of nodes per frame,
+  // so the algorithm that explores fewer nodes finishes first
+  const STEP = 12;
+
+  function finish(j) {
+    L.polyline(j.r.path, { color: '#23201b', weight: 4, opacity: 0.9, interactive: false }).addTo(j.map);
+    dot(start, '#2e7d32', j.map);
+    dot(goal, '#c62828', j.map);
+  }
+
+  function frame() {
+    if (myRun !== runId) return;
+    let busy = false;
+    jobs.forEach(j => {
+      const pts = j.r.explored;
+      if (j.i >= pts.length) return;
+      const stop = Math.min(j.i + STEP, pts.length);
+      for (; j.i < stop; j.i++) {
+        L.circleMarker(pts[j.i], {
+          radius: 2, stroke: false, fillColor: j.a.color,
+          fillOpacity: 0.55, interactive: false
+        }).addTo(j.map);
+      }
+      j.counter.textContent = j.i;
+      busy = true;
+      if (j.i >= pts.length) finish(j);
+    });
+    if (busy) requestAnimationFrame(frame);
+  }
+  requestAnimationFrame(frame);
+}
+
+document.getElementById('reset').onclick = reset;
+replayBtn.onclick = () => { if (lastData) show(lastData); };
+</script>
+</body>
+</html>
