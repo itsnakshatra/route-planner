@@ -10,17 +10,19 @@ Click two points on the map. The API snaps them to the nearest intersections, ru
 
 ## Results
 
-Tested on 5,236 intersections and 13,075 road segments, over 200 random routes:
+Tested on the Bhubaneswar road network (18,612 intersections, 46,991 road segments), over 200 random routes:
 
 | Algorithm | Avg nodes explored | Avg time |
 |---|---|---|
-| Dijkstra | 2,646 | 4.3 ms |
-| A* | 878 | 3.0 ms |
-| Bidirectional | 1,807 | 3.5 ms |
+| Dijkstra | 10,047 | 31.9 ms |
+| A* | 2,812 | 18.2 ms |
+| Bidirectional | 6,227 | 23.4 ms |
 
 All three returned the same shortest distance on all 200 routes, which is how I checked my A* and bidirectional code was correct.
 
-By route length (40 routes each), A* explored 76%, 78%, 75% and 67% fewer nodes than Dijkstra for routes of 0-1, 1-2, 2-3 and 3+ km. I expected the gap to grow with distance. It didn't, it got a bit smaller on the longest routes. I haven't proven why, my guess is that long real routes wander further from the straight line, so the straight-line hint helps less.
+A* explored 72% fewer nodes than Dijkstra and was 43% faster. By route length (40 routes each), its saving was 79%, 77%, 80% and 75% for routes of 0-1, 1-2, 2-3 and 3+ km, so it stays roughly constant as routes get longer, while the absolute work keeps growing: Dijkstra goes from about 120 nodes on short routes to about 8,800 on long ones.
+
+On my first, smaller map (5,200 intersections around the campus) A* looked weaker on the longest routes (67%). I guessed long routes wander further from the straight line, but the city-wide numbers don't support that. It was probably an edge effect of the small map. I haven't tested that.
 
 Time improves less than node count because A* does a distance calculation for every neighbour it looks at.
 

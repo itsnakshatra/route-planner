@@ -12,9 +12,10 @@ random.seed(11)
 # (label, min meters, max meters)
 buckets = [
     ('0-1 km', 0, 1000),
-    ('1-2 km', 1000, 2000),
-    ('2-3 km', 2000, 3000),
-    ('3+ km', 3000, float('inf')),
+    ('1-3 km', 1000, 3000),
+    ('3-6 km', 3000, 6000),
+    ('6-10 km', 6000, 10000),
+    ('10+ km', 10000, float('inf')),
 ]
 PER_BUCKET = 40
 data = {label: [] for label, _, _ in buckets}

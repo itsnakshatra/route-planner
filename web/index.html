@@ -11,9 +11,9 @@
 body { background: var(--paper); color: var(--ink); font-family: Georgia, 'Times New Roman', serif; line-height: 1.5; }
 .wrap { max-width: 1100px; margin: 0 auto; padding: 32px 20px 60px; }
 h1 { font-size: 2rem; letter-spacing: -0.5px; }
-.sub { color: var(--muted); margin-top: 4px; max-width: 620px; }
+.sub { color: var(--muted); margin-top: 4px; max-width: 640px; }
 #hint { margin: 24px 0 10px; font-family: ui-monospace, Consolas, monospace; font-size: 0.85rem; color: var(--muted); }
-#main-map { height: 380px; border: 1px solid var(--line); border-radius: 4px; }
+#main-map { height: 460px; border: 1px solid var(--line); border-radius: 4px; }
 .actions { display: flex; gap: 8px; margin-top: 10px; }
 button { font: inherit; font-size: 0.85rem; padding: 7px 16px; border: 1px solid var(--ink); background: transparent; color: var(--ink); border-radius: 3px; cursor: pointer; }
 button:hover:not(:disabled) { background: var(--ink); color: var(--paper); }
@@ -34,9 +34,9 @@ footer { margin-top: 48px; font-size: 0.8rem; color: var(--muted); border-top: 1
 <body>
 <div class="wrap">
   <h1>Route Planner</h1>
-  <p class="sub">Dijkstra, A* and bidirectional search, written from scratch and run on real OpenStreetMap roads around KIIT, Bhubaneswar.</p>
+  <p class="sub">Dijkstra, A* and bidirectional search, written from scratch and run on the real OpenStreetMap road network of Bhubaneswar.</p>
 
-  <p id="hint">Click the map to place a start point.</p>
+  <p id="hint">Loading the map... (the first visit can take about a minute while the server wakes up)</p>
   <div id="main-map"></div>
   <div class="actions">
     <button id="reset">Reset</button>
@@ -45,13 +45,15 @@ footer { margin-top: 48px; font-size: 0.8rem; color: var(--muted); border-top: 1
 
   <div id="results"></div>
 
-  <footer>Map data &copy; OpenStreetMap contributors. Pick points within a few kilometres of the campus.</footer>
+  <footer>Map data &copy; OpenStreetMap contributors. Zoom in to see every street. The animation shows a sample of the nodes each algorithm explored, the counts are exact.</footer>
 </div>
 
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
 <script>
-const API = 'http://127.0.0.1:8000';
-const CENTER = [20.3555, 85.8165];
+const API = (location.hostname === '127.0.0.1' || location.hostname === 'localhost' || location.protocol === 'file:')
+  ? 'http://127.0.0.1:8000'
+  : 'https://YOUR-APP-NAME.onrender.com';
+const NO_API = 'Could not reach the server. If it was idle, give it a minute to wake up, then reload.';
 
 const ALGOS = [
   { key: 'dijkstra',      name: 'Dijkstra',      note: 'spreads in every direction',  color: '#b5532f' },
@@ -59,30 +61,68 @@ const ALGOS = [
   { key: 'bidirectional', name: 'Bidirectional', note: 'searches from both ends',     color: '#8a6d1d' },
 ];
 
-const mainMap = L.map('main-map', { preferCanvas: true, minZoom: 11, maxZoom: 19 }).setView(CENTER, 14);
-mainMap.attributionControl.addAttribution('&copy; OpenStreetMap contributors');
-
-let roadLines = null;
-
-function drawRoads(map) {
-  if (!roadLines) return;
-  L.polyline(roadLines, { color: '#c9c0ac', weight: 1, interactive: false }).addTo(map);
-}
-
-fetch(API + '/roads')
-  .then(r => r.json())
-  .then(segments => { roadLines = segments; drawRoads(mainMap); })
-  .catch(() => { hint.textContent = 'Could not reach the API. Is uvicorn running on port 8000?'; });
-
 const hint = document.getElementById('hint');
 const results = document.getElementById('results');
 const replayBtn = document.getElementById('replay');
+
+const mainMap = L.map('main-map', { preferCanvas: true, minZoom: 9, maxZoom: 19 }).setView([20.2961, 85.8245], 12);
+mainMap.attributionControl.addAttribution('&copy; OpenStreetMap contributors');
+
+let cityBounds = null;
+let roadLayer = null;
+let roadReq = 0;
 
 let start = null, goal = null;
 let startDot = null, goalDot = null;
 let minis = [];
 let lastData = null;
 let runId = 0;
+
+async function fetchRoads(bounds, zoom) {
+  const q = new URLSearchParams({
+    south: bounds.getSouth(), west: bounds.getWest(),
+    north: bounds.getNorth(), east: bounds.getEast(),
+    zoom: zoom
+  });
+  const res = await fetch(API + '/roads?' + q);
+  return res.json();
+}
+
+// small streets thin and pale, main roads thicker and darker
+function drawRoads(map, data) {
+  const group = L.layerGroup();
+  L.polyline(data.minor, { color: '#cfc7b3', weight: 1, interactive: false }).addTo(group);
+  L.polyline(data.major, { color: '#a89f8a', weight: 2.2, interactive: false }).addTo(group);
+  group.addTo(map);
+  return group;
+}
+
+// the big map only asks for the roads that are on screen
+async function refreshRoads() {
+  const myReq = ++roadReq;
+  try {
+    const data = await fetchRoads(mainMap.getBounds().pad(0.15), mainMap.getZoom());
+    if (myReq !== roadReq) return;
+    if (roadLayer) roadLayer.remove();
+    roadLayer = drawRoads(mainMap, data);
+    if (startDot) startDot.bringToFront();
+    if (goalDot) goalDot.bringToFront();
+  } catch (err) {
+    hint.textContent = NO_API;
+  }
+}
+mainMap.on('moveend', refreshRoads);
+
+fetch(API + '/')
+  .then(r => r.json())
+  .then(info => {
+    const b = info.bounds;
+    cityBounds = L.latLngBounds([b.south, b.west], [b.north, b.east]);
+    mainMap.fitBounds(cityBounds, { animate: false });
+    refreshRoads();
+    hint.textContent = 'Click the map to place a start point.';
+  })
+  .catch(() => { hint.textContent = NO_API; });
 
 function dot(latlng, color, map) {
   return L.circleMarker(latlng, {
@@ -91,6 +131,10 @@ function dot(latlng, color, map) {
 }
 
 mainMap.on('click', e => {
+  if (cityBounds && !cityBounds.contains(e.latlng)) {
+    hint.textContent = 'That point is outside the mapped area. Click inside the roads.';
+    return;
+  }
   if (start && goal) reset();
   if (!start) {
     start = e.latlng;
@@ -133,11 +177,11 @@ async function solve() {
     hint.textContent = 'Done. Click the map again to try another route.';
     show(body);
   } catch (err) {
-    hint.textContent = 'Could not reach the API. Is uvicorn running on port 8000?';
+    hint.textContent = NO_API;
   }
 }
 
-function show(data) {
+async function show(data) {
   const myRun = ++runId;
   minis.forEach(m => m.remove());
   minis = [];
@@ -178,18 +222,33 @@ function show(data) {
       zoomControl: false, dragging: false, scrollWheelZoom: false,
       doubleClickZoom: false, boxZoom: false, keyboard: false,
       touchZoom: false, attributionControl: false, preferCanvas: true,
-      minZoom: 11, maxZoom: 19
+      minZoom: 9, maxZoom: 19
     });
-    drawRoads(map);
     map.fitBounds(bounds, { padding: [10, 10] });
     minis.push(map);
 
-    jobs.push({ a: a, r: r, map: map, counter: card.querySelector('.count'), i: 0 });
+    jobs.push({
+      a: a, r: r, map: map, counter: card.querySelector('.count'),
+      pts: r.explored, drawn: 0, progress: 0, done: false
+    });
   });
 
-  // every panel draws the same number of nodes per frame,
-  // so the algorithm that explores fewer nodes finishes first
-  const STEP = 12;
+  // load the roads for the area the three panels show, once, then draw them in all three
+  try {
+        // the small panels show a small area, so ask for every street
+    // (unless the route spans most of the city, then main and mid roads only)
+    const span = Math.max(bounds.getNorth() - bounds.getSouth(), bounds.getEast() - bounds.getWest());
+    const roadData = await fetchRoads(bounds.pad(0.1), span > 0.12 ? 13 : 15);
+    if (myRun !== runId) return;
+    minis.forEach(m => drawRoads(m, roadData));
+  } catch (err) {
+    hint.textContent = NO_API;
+  }
+  if (myRun !== runId) return;
+
+  // every panel advances by the same number of REAL nodes per frame, so the
+  // algorithm that explores fewer nodes finishes first. only a sample is drawn.
+  const perFrame = Math.max(12, Math.ceil(base / 240));
 
   function finish(j) {
     L.polyline(j.r.path, { color: '#23201b', weight: 4, opacity: 0.9, interactive: false }).addTo(j.map);
@@ -201,18 +260,22 @@ function show(data) {
     if (myRun !== runId) return;
     let busy = false;
     jobs.forEach(j => {
-      const pts = j.r.explored;
-      if (j.i >= pts.length) return;
-      const stop = Math.min(j.i + STEP, pts.length);
-      for (; j.i < stop; j.i++) {
-        L.circleMarker(pts[j.i], {
+      if (j.done) return;
+      const total = j.r.nodes_explored;
+      j.progress = Math.min(j.progress + perFrame, total);
+      const target = Math.ceil(j.progress / total * j.pts.length);
+      for (; j.drawn < target; j.drawn++) {
+        L.circleMarker(j.pts[j.drawn], {
           radius: 2, stroke: false, fillColor: j.a.color,
           fillOpacity: 0.55, interactive: false
         }).addTo(j.map);
       }
-      j.counter.textContent = j.i;
+      j.counter.textContent = Math.round(j.progress);
       busy = true;
-      if (j.i >= pts.length) finish(j);
+      if (j.progress >= total) {
+        j.done = true;
+        finish(j);
+      }
     });
     if (busy) requestAnimationFrame(frame);
   }
