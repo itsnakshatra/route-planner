@@ -1,8 +1,12 @@
 # Route Planner
 
-Shortest-path search on real OpenStreetMap roads around KIIT, Bhubaneswar. I wrote Dijkstra, A* and bidirectional search from scratch in Python, then built a small map page to watch them work side by side.
+Shortest-path search on real OpenStreetMap roads of Bhubaneswar. I wrote Dijkstra, A* and bidirectional search from scratch in Python, then built a small map page to watch them work side by side.
 
 ![screenshot](docs/screenshot.png)
+
+**Live demo:** https://route-planner-web-chi.vercel.app
+
+The server is on a free plan and sleeps when idle, so the first load can take about a minute.
 
 ## What it does
 
